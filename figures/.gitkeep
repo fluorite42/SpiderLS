@@ -1,0 +1,2 @@
+New-Item figures -ItemType Directory
+New-Item figures\.gitkeep -ItemType File
