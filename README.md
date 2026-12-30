@@ -2,7 +2,7 @@
 
 This repository contains the artifact for **SpiderLS: Leveraging Full ZX Reduction for Lattice Surgery Compilation**.
 
-It reproduces the SpiderLS routing example and the SpiderLS results used in the paper's overall, scalability, and T-port-density evaluations. Baseline compiler results are not regenerated.
+It reproduces the routing example and compares SpiderLS with [Liblsqecc, DASCOT, and TopoLS](baselines/README.md).
 
 ## Installation
 
@@ -11,6 +11,8 @@ Reference environment:
 - Python 3.12.5
 - PyZX 0.10.2
 - Matplotlib 3.11.0
+
+Comparison runs require CMake 3.16+ and a C++20 compiler. The launcher also finds Visual Studio's bundled CMake on Windows. Use `CMAKE` to override the executable.
 
 Create a virtual environment and install the dependencies:
 
@@ -75,7 +77,7 @@ results/
 └── summary.csv
 ```
 
-Each benchmark directory contains:
+Each SpiderLS benchmark directory contains:
 
 ```text
 metrics.json
@@ -105,7 +107,7 @@ figures/
 └── tport.pdf
 ```
 
-Only SpiderLS data are regenerated in the comparison plots; baseline entries are intentionally left blank.
+`overall` and `scalability` compare all four compilers. `tport` compares SpiderLS and TopoLS. Baseline metrics go to `results/baselines/<compiler>/<benchmark>/metrics.json`.
 
 ## Command-Line Options
 
@@ -113,6 +115,7 @@ The main options are:
 
 | Option | Description |
 | --- | --- |
+| `--spiderls-only` | Run and plot SpiderLS alone (`bash run.sh all --spiderls-only`). |
 | `--output-dir <path>` | Set the output root directory. Default: `results`. |
 | `--visualize` | Render `visualization/spacetime.pdf`. Disabled by default. |
 | `--bgraph` | Generate `bgraph/spacetime.bgraph`. Disabled by default. |

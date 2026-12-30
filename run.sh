@@ -48,7 +48,17 @@ plot_group() {
     echo "Generating figure: $target"
     echo "============================================================"
 
-    "$PYTHON_BIN" src/plot_figures.py "$target"
+    if [[ "$spiderls_only" == true ]]; then
+        "$PYTHON_BIN" src/plot_figures.py "$target" --spiderls-only
+    else
+        "$PYTHON_BIN" src/plot_figures.py "$target"
+    fi
+}
+
+run_baselines() {
+    if [[ "$spiderls_only" == false ]]; then
+        "$PYTHON_BIN" src/run_baselines.py "$@"
+    fi
 }
 
 run_example() {
@@ -58,23 +68,28 @@ run_example() {
     plot_group "example"
 }
 
+tport_algorithmic=(
+    "benchmark/grover_6.qasm"
+    "benchmark/qaoa_16.qasm"
+    "benchmark/qft_16.qasm"
+    "benchmark/qpe_16.qasm"
+    "benchmark/vqe_16.qasm"
+    "benchmark/wstate_16.qasm"
+)
+
 run_overall() {
     local benchmarks=(
         "benchmark/bv_16.qasm"
         "benchmark/dj_16.qasm"
         "benchmark/ghz_16.qasm"
-        "benchmark/grover_6.qasm"
-        "benchmark/qaoa_16.qasm"
-        "benchmark/qft_16.qasm"
-        "benchmark/qpe_16.qasm"
-        "benchmark/vqe_16.qasm"
-        "benchmark/wstate_16.qasm"
+        "${tport_algorithmic[@]}"
     )
 
     for qasm in "${benchmarks[@]}"; do
         run_one "$qasm" "results/overall"
     done
 
+    run_baselines overall "${benchmarks[@]}"
     plot_group "overall"
 }
 
@@ -110,30 +125,27 @@ run_scalability() {
         run_one "$qasm" "results/scalability"
     done
 
+    run_baselines scalability "${benchmarks[@]}"
     plot_group "scalability"
 }
 
 run_tport() {
-    local benchmarks=(
-        # Algorithmic circuits
-        "benchmark/grover_6.qasm"
-        "benchmark/qaoa_16.qasm"
-        "benchmark/qft_16.qasm"
-        "benchmark/qpe_16.qasm"
-        "benchmark/vqe_16.qasm"
-        "benchmark/wstate_16.qasm"
-
-        # Random Clifford+T
+    local random_benchmarks=(
         "benchmark/random_clifford_t_2.qasm"
         "benchmark/random_clifford_t_4.qasm"
         "benchmark/random_clifford_t_6.qasm"
         "benchmark/random_clifford_t_8.qasm"
     )
 
-    for qasm in "${benchmarks[@]}"; do
+    for qasm in "${tport_algorithmic[@]}" "${random_benchmarks[@]}"; do
         run_one "$qasm" "results/tport"
     done
 
+    local baseline_benchmarks=("${random_benchmarks[@]}")
+    if [[ "${1:-}" != "reuse-overall" ]]; then
+        baseline_benchmarks=("${tport_algorithmic[@]}" "${baseline_benchmarks[@]}")
+    fi
+    run_baselines tport "${baseline_benchmarks[@]}"
     plot_group "tport"
 }
 
@@ -141,23 +153,35 @@ run_all() {
     run_example
     run_overall
     run_scalability
-    run_tport
+    run_tport reuse-overall
 }
 
 usage() {
     cat <<'EOF'
 Usage:
-  bash run.sh all
+  bash run.sh all [--spiderls-only]
   bash run.sh example
-  bash run.sh overall
-  bash run.sh scalability
-  bash run.sh tport
+  bash run.sh overall [--spiderls-only]
+  bash run.sh scalability [--spiderls-only]
+  bash run.sh tport [--spiderls-only]
   bash run.sh benchmark benchmark/<file>.qasm
   bash run.sh benchmark benchmark/<file>.qasm --visualize
 EOF
 }
 
 command="${1:-}"
+spiderls_only=false
+
+case "$command" in
+    all|overall|scalability|tport)
+        if [[ $# -eq 2 && "$2" == "--spiderls-only" ]]; then
+            spiderls_only=true
+        elif [[ $# -ne 1 ]]; then
+            usage
+            exit 1
+        fi
+        ;;
+esac
 
 case "$command" in
     all)

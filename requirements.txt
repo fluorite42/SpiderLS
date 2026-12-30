@@ -1,2 +1,4 @@
 pyzx==0.10.2
 matplotlib==3.11.0
+qiskit==2.5.2
+rustworkx==0.18.1

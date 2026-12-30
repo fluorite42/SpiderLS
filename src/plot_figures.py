@@ -1,10 +1,7 @@
 """Generate paper-style figures from SpiderLS experiment results.
 
-This script reads SpiderLS metric JSON files under ``results/`` and writes the
-final paper-style figures under ``figures/``.  The plotting style follows the
-original notebook used for the paper.  Baseline frameworks are kept in the
-plots/legends but their data are intentionally left blank (NaN) so that only
-SpiderLS values are drawn by this artifact.
+This script reads SpiderLS and baseline metrics under ``results/`` and
+writes the paper-style figures under ``figures/``.
 
 Usage examples
 --------------
@@ -19,8 +16,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import shutil
+from collections.abc import Sequence
 from pathlib import Path
 
 import matplotlib
@@ -29,10 +26,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.ticker import LogLocator
 
-
 ROOT_DIR = Path(__file__).resolve().parent.parent
 RESULTS_DIR = ROOT_DIR / "results"
 FIGURES_DIR = ROOT_DIR / "figures"
+COMPARISON_BASELINES = ("Liblsqecc", "DASCOT", "TopoLS")
 
 plt.rcParams["font.family"] = "serif"
 
@@ -82,8 +79,34 @@ def _spider_metrics(experiment_dir: Path, benchmark: str) -> dict:
     return _read_metrics(experiment_dir / benchmark / "metrics.json")
 
 
-def _blank_series(length: int) -> list[float]:
-    return [math.nan] * length
+def _baseline_metrics(
+    baseline: str, benchmarks: list[str], *, skip: str | None = None
+) -> list[dict | None]:
+    directory = RESULTS_DIR / "baselines" / baseline
+    rows = []
+    for name in benchmarks:
+        if name == skip:
+            rows.append(None)
+            continue
+        path = directory / name / "metrics.json"
+        metrics = _read_metrics(path)
+        if "provenance" in metrics:
+            raise ValueError(f"Rerun the comparison to replace the old baseline metrics in {path}.")
+        rows.append(metrics)
+    return rows
+
+
+def _series(rows: Sequence[dict | None], metric: str) -> list[float]:
+    return [np.nan if row is None else row[metric] for row in rows]
+
+
+def _fit_log_limits(axis, limits: tuple[float, float], *series: list[float]) -> None:
+    values = [value for values in series for value in values if value > 0]
+    low, high = limits
+    axis.set_ylim(
+        min(values) * 0.8 if values and min(values) < low else low,
+        max(values) * 1.2 if values and max(values) > high else high,
+    )
 
 
 def generate_example() -> Path:
@@ -102,16 +125,18 @@ def generate_example() -> Path:
     return destination
 
 
-def generate_overall() -> Path:
+def generate_overall(*, spiderls_only: bool = False) -> Path:
     experiment_dir = RESULTS_DIR / "overall"
     labels = [label for label, _ in OVERALL_BENCHMARKS]
     spider = [_spider_metrics(experiment_dir, bench) for _, bench in OVERALL_BENCHMARKS]
 
-    spider_volume = [item["spacetime_volume"] for item in spider]
-    spider_time = [item["time_steps"] for item in spider]
-    spider_comp = [item["compilation_time_s"] for item in spider]
-
-    blank = _blank_series(len(labels))
+    names = [name for _, name in OVERALL_BENCHMARKS]
+    baselines = () if spiderls_only else COMPARISON_BASELINES
+    compilers = (*baselines, "SpiderLS")
+    rows = [*(_baseline_metrics(name, names) for name in baselines), spider]
+    volumes = [_series(compiler_rows, "spacetime_volume") for compiler_rows in rows]
+    steps = [_series(compiler_rows, "time_steps") for compiler_rows in rows]
+    compile_times = [_series(compiler_rows, "compilation_time_s") for compiler_rows in rows]
 
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -123,20 +148,15 @@ def generate_overall() -> Path:
     plt.rcParams["font.size"] = 13
     ax = axes[0]
     index = np.arange(len(labels))
-    width = 0.8 / 4
-    volume_colors = ["#A7E6FF", "#3ABEF9", "#3572EF", "#050C9C"]
-
-    ax.bar(index - 3 * 0.8 / 8, blank, label="Liblsqecc", width=width,
-           color=volume_colors[0], edgecolor="black", linewidth=0.5)
-    ax.bar(index - 0.8 / 8, blank, label="DASCOT", width=width,
-           color=volume_colors[1], edgecolor="black", linewidth=0.5)
-    ax.bar(index + 0.8 / 8, blank, label="TopoLS", width=width,
-           color=volume_colors[2], edgecolor="black", linewidth=0.5)
-    ax.bar(index + 3 * 0.8 / 8, spider_volume, label="SpiderLS", width=width,
-           color=volume_colors[3], edgecolor="black", linewidth=0.5)
+    width = 0.8 / len(compilers)
+    offsets = (np.arange(len(compilers)) - (len(compilers) - 1) / 2) * width
+    volume_colors = ["#A7E6FF", "#3ABEF9", "#3572EF", "#050C9C"][-len(compilers):]
+    for name, offset, values, color in zip(compilers, offsets, volumes, volume_colors):
+        ax.bar(index + offset, values, label=name, width=width,
+               color=color, edgecolor="black", linewidth=0.5)
 
     ax.set_xticks(index, labels, rotation=90)
-    ax.set_ylim(40, 300000)
+    _fit_log_limits(ax, (40, 300000), *volumes)
     ax.set_ylabel("Space-Time Volume")
     ax.set_yscale("log")
     ax.set_xlim(-0.6, len(labels) - 0.4)
@@ -146,7 +166,7 @@ def generate_overall() -> Path:
         loc="center",
         bbox_to_anchor=(0.5, 1.14),
         frameon=False,
-        ncol=4,
+        ncol=len(compilers),
         fontsize=12,
         framealpha=0.99,
         columnspacing=1.0,
@@ -155,15 +175,14 @@ def generate_overall() -> Path:
     )
 
     ax2 = ax.twinx()
-    ax2.plot(index - 3 * 0.8 / 8, blank, color="orange", marker="o",
-             markersize=4, linewidth=1, label="_nolegend_")
-    ax2.plot(index - 0.8 / 8, blank, color="orange", marker="o",
-             markersize=4, linewidth=1, label="_nolegend_")
-    ax2.plot(index + 0.8 / 8, blank, color="orange", marker="o",
-             markersize=4, linewidth=1, label="_nolegend_")
-    ax2.plot(index + 3 * 0.8 / 8, spider_time, color="orange", marker="o",
-             markersize=4, linewidth=1, label="Time Steps")
-    ax2.set_ylim(1, 5000)
+    if spiderls_only:
+        time_step_lines = [(index, steps[0])]
+    else:
+        time_step_lines = zip(index[:, None] + offsets, zip(*steps))
+    for group, (positions, values) in enumerate(time_step_lines):
+        ax2.plot(positions, values, color="orange", marker="o", markersize=4,
+                 linewidth=1, label="Time Steps" if group == 0 else "_nolegend_")
+    _fit_log_limits(ax2, (1, 5000), *steps)
     ax2.set_yscale("log")
     ax2.set_ylabel("Time Steps")
     ax2.legend(
@@ -178,22 +197,17 @@ def generate_overall() -> Path:
 
     # Bottom panel: compilation time
     ax = axes[1]
-    comp_colors = ["#BDFCC9", "#70DED0", "#25AFC1", "#005A73"]
-    ax.bar(index - 3 * 0.8 / 8, blank, label="Liblsqecc", width=width,
-           color=comp_colors[0], edgecolor="black", linewidth=0.5)
-    ax.bar(index - 0.8 / 8, blank, label="DASCOT", width=width,
-           color=comp_colors[1], edgecolor="black", linewidth=0.5)
-    ax.bar(index + 0.8 / 8, blank, label="TopoLS", width=width,
-           color=comp_colors[2], edgecolor="black", linewidth=0.5)
-    ax.bar(index + 3 * 0.8 / 8, spider_comp, label="SpiderLS", width=width,
-           color=comp_colors[3], edgecolor="black", linewidth=0.5)
+    comp_colors = ["#BDFCC9", "#70DED0", "#25AFC1", "#005A73"][-len(compilers):]
+    for name, offset, values, color in zip(compilers, offsets, compile_times, comp_colors):
+        ax.bar(index + offset, values, label=name, width=width,
+               color=color, edgecolor="black", linewidth=0.5)
 
     ax.set_xticks(index, labels, rotation=90)
     ax.legend(
         loc="center",
         bbox_to_anchor=(0.5, 1.14),
         frameon=False,
-        ncol=4,
+        ncol=len(compilers),
         fontsize=12,
         framealpha=0.99,
         columnspacing=1.0,
@@ -201,7 +215,7 @@ def generate_overall() -> Path:
         handlelength=1.5,
     )
     ax.set_ylabel("Compilation Time (s)")
-    ax.set_ylim(0.001, 5000)
+    _fit_log_limits(ax, (0.001, 5000), *compile_times)
     ax.set_yscale("log")
     ax.set_xlim(-0.6, len(labels) - 0.4)
     ax.set_yticks([0.001, 0.01, 0.1, 1, 10, 100, 1000])
@@ -213,22 +227,32 @@ def generate_overall() -> Path:
     return destination
 
 
-def generate_scalability() -> Path:
+def generate_scalability(*, spiderls_only: bool = False) -> Path:
     experiment_dir = RESULTS_DIR / "scalability"
 
-    bv_widths = [20, 40, 60, 80, 100]
-    dj_widths = [20, 40, 60, 80, 100]
-    rc_widths = [4, 6, 8, 10, 12, 16, 20, 40, 60]
+    bv_widths = SCALABILITY_GROUPS["Bernstein-Vazirani"]
+    dj_widths = SCALABILITY_GROUPS["Deutsch-Jozsa"]
+    rc_widths = SCALABILITY_GROUPS["Random Clifford"]
 
-    bv = [_spider_metrics(experiment_dir, f"bv_{n}") for n in bv_widths]
-    dj = [_spider_metrics(experiment_dir, f"dj_{n}") for n in dj_widths]
-    rc = [_spider_metrics(experiment_dir, f"random_clifford_{n}") for n in rc_widths]
+    benchmark_names = [
+        [f"{prefix}_{n}" for n in widths]
+        for prefix, widths in zip(("bv", "dj", "random_clifford"), (bv_widths, dj_widths, rc_widths))
+    ]
+    baselines = () if spiderls_only else COMPARISON_BASELINES
+    baseline_rows = [
+        [
+            _baseline_metrics(
+                name, names, skip="random_clifford_60" if name == "TopoLS" else None,
+            )
+            for name in baselines
+        ]
+        for names in benchmark_names
+    ]
+    bv, dj, rc = [
+        [_spider_metrics(experiment_dir, name) for name in names]
+        for names in benchmark_names
+    ]
 
-    def metric(rows, name):
-        return [row[name] for row in rows]
-
-    blank5 = _blank_series(5)
-    blank9 = _blank_series(9)
     colors = ["#C8A2C8", "#A16BB5", "#800080", "#050C9C"]
 
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
@@ -242,13 +266,13 @@ def generate_scalability() -> Path:
         (dj, dj_widths, 1, (50, 200000), "Deutsch-Jozsa"),
         (rc, rc_widths, 2, (50, 800000), "Random Clifford"),
     ]:
-        blank = blank5 if len(xs) == 5 else blank9
-        y = metric(row_data, "spacetime_volume")
-        ax[0][col].plot(xs, blank, color=colors[0], marker="o", markersize=4, linewidth=1, label="Liblsqecc")
-        ax[0][col].plot(xs, blank, color=colors[1], marker="o", markersize=4, linewidth=1, label="DASCOT")
-        ax[0][col].plot(xs, blank, color=colors[2], marker="o", markersize=4, linewidth=1, label="TopoLS")
-        ax[0][col].plot(xs, y, color=colors[3], marker="s", markersize=4, linewidth=1, label="SpiderLS")
-        ax[0][col].set_ylim(*ylim)
+        subplot = ax[0][col]
+        values = [_series(rows, "spacetime_volume") for rows in baseline_rows[col]]
+        for label, color, y in zip(baselines, colors, values):
+            subplot.plot(xs, y, color=color, marker="o", markersize=4, linewidth=1, label=label)
+        spider_values = _series(row_data, "spacetime_volume")
+        subplot.plot(xs, spider_values, color=colors[3], marker="s", markersize=4, linewidth=1, label="SpiderLS")
+        _fit_log_limits(subplot, ylim, spider_values, *values)
         ax[0][col].set_yscale("log")
         ax[0][col].tick_params(axis="x", which="both", labelbottom=False)
         ax[0][col].set_title(title, loc="center", pad=10, fontsize=13)
@@ -264,13 +288,13 @@ def generate_scalability() -> Path:
         (dj, dj_widths, 1, (1, 300)),
         (rc, rc_widths, 2, (3, 3000)),
     ]:
-        blank = blank5 if len(xs) == 5 else blank9
-        y = metric(row_data, "time_steps")
-        ax[1][col].plot(xs, blank, color=colors[0], marker="o", markersize=4, linewidth=1, label="Liblsqecc")
-        ax[1][col].plot(xs, blank, color=colors[1], marker="o", markersize=4, linewidth=1, label="DASCOT")
-        ax[1][col].plot(xs, blank, color=colors[2], marker="o", markersize=4, linewidth=1, label="TopoLS")
-        ax[1][col].plot(xs, y, color=colors[3], marker="s", markersize=4, linewidth=1, label="SpiderLS")
-        ax[1][col].set_ylim(*ylim)
+        subplot = ax[1][col]
+        values = [_series(rows, "time_steps") for rows in baseline_rows[col]]
+        for label, color, y in zip(baselines, colors, values):
+            subplot.plot(xs, y, color=color, marker="o", markersize=4, linewidth=1, label=label)
+        spider_values = _series(row_data, "time_steps")
+        subplot.plot(xs, spider_values, color=colors[3], marker="s", markersize=4, linewidth=1, label="SpiderLS")
+        _fit_log_limits(subplot, ylim, spider_values, *values)
         ax[1][col].set_yscale("log")
         ax[1][col].tick_params(axis="x", which="both", labelbottom=False)
 
@@ -285,13 +309,13 @@ def generate_scalability() -> Path:
         (dj, dj_widths, 1, (0.003, 2000)),
         (rc, rc_widths, 2, (0.003, 6000)),
     ]:
-        blank = blank5 if len(xs) == 5 else blank9
-        y = metric(row_data, "compilation_time_s")
-        ax[2][col].plot(xs, blank, color=colors[0], marker="o", markersize=4, linewidth=1, label="Liblsqecc")
-        ax[2][col].plot(xs, blank, color=colors[1], marker="o", markersize=4, linewidth=1, label="DASCOT")
-        ax[2][col].plot(xs, blank, color=colors[2], marker="o", markersize=4, linewidth=1, label="TopoLS")
-        ax[2][col].plot(xs, y, color=colors[3], marker="s", markersize=4, linewidth=1, label="SpiderLS")
-        ax[2][col].set_ylim(*ylim)
+        subplot = ax[2][col]
+        values = [_series(rows, "compilation_time_s") for rows in baseline_rows[col]]
+        for label, color, y in zip(baselines, colors, values):
+            subplot.plot(xs, y, color=color, marker="o", markersize=4, linewidth=1, label=label)
+        spider_values = _series(row_data, "compilation_time_s")
+        subplot.plot(xs, spider_values, color=colors[3], marker="s", markersize=4, linewidth=1, label="SpiderLS")
+        _fit_log_limits(subplot, ylim, spider_values, *values)
         ax[2][col].set_yscale("log")
         ax[2][col].yaxis.set_minor_locator(LogLocator(base=10, subs=np.arange(2, 10), numticks=100))
         ax[2][col].yaxis.set_major_locator(LogLocator(base=10, subs=(1.0,), numticks=100))
@@ -302,11 +326,25 @@ def generate_scalability() -> Path:
     ax[2][1].set_xticks(np.linspace(20, 100, 5))
     ax[2][2].set_xticks([4, 20, 40, 60])
 
+    if not spiderls_only and 40 in rc_widths and 60 in rc_widths:
+        # Figure 14 clips the TopoLS segment at these widths in the three
+        # Random Clifford panels. Draw only the visible portion.
+        topols_index = COMPARISON_BASELINES.index("TopoLS")
+        topols_rows = baseline_rows[2][topols_index]
+        index_40 = rc_widths.index(40)
+        for subplot, metric, edge_width in zip(
+            ax[:, 2], ("spacetime_volume", "time_steps", "compilation_time_s"), (57.8, 54.8, 41.0),
+        ):
+            subplot.plot(
+                [40, edge_width], [_series(topols_rows, metric)[index_40], subplot.get_ylim()[1]],
+                color=colors[topols_index], linewidth=1, scalex=False, scaley=False,
+            )
+
     ax[0][2].legend(
         loc="center",
         bbox_to_anchor=(-0.9, 1.25),
         frameon=False,
-        ncol=4,
+        ncol=len(baselines) + 1,
         fontsize=12,
         framealpha=0.99,
         columnspacing=1.0,
@@ -320,7 +358,7 @@ def generate_scalability() -> Path:
     return destination
 
 
-def generate_tport() -> Path:
+def generate_tport(*, spiderls_only: bool = False) -> Path:
     experiment_dir = RESULTS_DIR / "tport"
 
     alg_spider = [_spider_metrics(experiment_dir, bench) for _, bench in TPORT_ALGORITHMIC]
@@ -330,9 +368,6 @@ def generate_tport() -> Path:
     rnd_labels = [label for label, _ in TPORT_RANDOM]
     alg_values = [item["t_port_density"] for item in alg_spider]
     rnd_values = [item["t_port_density"] for item in rnd_spider]
-
-    alg_blank = _blank_series(len(alg_labels))
-    rnd_blank = _blank_series(len(rnd_labels))
 
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     plt.rcParams["font.size"] = 14
@@ -345,20 +380,24 @@ def generate_tport() -> Path:
 
     colors = ["#E6E6FA", "#C8A2C8", "#A16BB5", "#800080"]
 
-    index = np.arange(len(alg_labels))
-    ax[0].bar(index - 0.2, alg_blank, label="TopoLS", width=0.8 / 2,
-              color=colors[2], edgecolor="black", linewidth=0.5)
-    ax[0].bar(index + 0.2, alg_values, label="SpiderLS", width=0.8 / 2,
-              color=colors[3], edgecolor="black", linewidth=0.5)
-
-    index2 = np.arange(len(rnd_labels))
-    ax[1].bar(index2 - 0.2, rnd_blank, label="TopoLS", width=0.8 / 2,
-              color=colors[2], edgecolor="black", linewidth=0.5)
-    ax[1].bar(index2 + 0.2, rnd_values, label="SpiderLS", width=0.8 / 2,
-              color=colors[3], edgecolor="black", linewidth=0.5)
-
-    ax[0].set_xticks(index, alg_labels, rotation=90)
-    ax[1].set_xticks(index2, rnd_labels)
+    width = 0.8 if spiderls_only else 0.8 / 2
+    offset = 0.0 if spiderls_only else width / 2
+    densities = []
+    for subplot, benchmarks, labels, values, rotation in (
+        (ax[0], TPORT_ALGORITHMIC, alg_labels, alg_values, 90),
+        (ax[1], TPORT_RANDOM, rnd_labels, rnd_values, 0),
+    ):
+        index = np.arange(len(labels))
+        if not spiderls_only:
+            topols = _baseline_metrics("TopoLS", [name for _, name in benchmarks])
+            baseline = _series(topols, "t_port_density")
+            subplot.bar(index - offset, baseline, label="TopoLS", width=width,
+                        color=colors[2], edgecolor="black", linewidth=0.5)
+            densities.extend(baseline)
+        subplot.bar(index + offset, values, label="SpiderLS", width=width,
+                    color=colors[3], edgecolor="black", linewidth=0.5)
+        subplot.set_xticks(index, labels, rotation=rotation)
+        densities.extend(values)
     ax[0].legend(
         loc="center",
         bbox_to_anchor=(0.25, 0.8),
@@ -371,7 +410,7 @@ def generate_tport() -> Path:
         handlelength=1.5,
     )
     ax[0].set_ylabel("T-Port Density")
-    ax[0].set_ylim(0, 0.12)
+    ax[0].set_ylim(0, max(0.12, 1.1 * max(densities)))
     ax[0].set_yticks([0, 0.02, 0.04, 0.06, 0.08, 0.1, 0.12])
     ax[1].set_xlabel("T Gate Ratio\nRandom Clifford + T")
 
@@ -388,6 +427,7 @@ def main(argv: list[str] | None = None) -> int:
         choices=["example", "overall", "scalability", "tport", "all"],
         help="Figure group to generate",
     )
+    parser.add_argument("--spiderls-only", action="store_true", help="Plot only SpiderLS results")
     args = parser.parse_args(argv)
 
     if args.target == "example":
@@ -395,20 +435,21 @@ def main(argv: list[str] | None = None) -> int:
         print(path)
         return 0
     if args.target == "overall":
-        path = generate_overall()
+        path = generate_overall(spiderls_only=args.spiderls_only)
         print(path)
         return 0
     if args.target == "scalability":
-        path = generate_scalability()
+        path = generate_scalability(spiderls_only=args.spiderls_only)
         print(path)
         return 0
     if args.target == "tport":
-        path = generate_tport()
+        path = generate_tport(spiderls_only=args.spiderls_only)
         print(path)
         return 0
 
-    for fn in (generate_example, generate_overall, generate_scalability, generate_tport):
-        path = fn()
+    print(generate_example())
+    for fn in (generate_overall, generate_scalability, generate_tport):
+        path = fn(spiderls_only=args.spiderls_only)
         print(path)
     return 0
 
